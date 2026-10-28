@@ -48,7 +48,7 @@ WintarotAI를 사용하면 인생, 커리어, 연애 등 다양한 질문에 대
 최신 버전은 [Releases Page](https://github.com/kirinonakar/WintarotAI/releases)에서 다운로드 받을 수 있습니다.
 
 ### 준비 사항
-- [Node.js](https://nodejs.org/) (v18 이상)
+- [Node.js](https://nodejs.org/) (20.19 이상인 20.x 또는 22.12 이상)
 - [Tauri CLI](https://tauri.app/) (데스크톱 앱으로 컴파일하거나 실행할 경우)
 
 ### 설치 및 실행 방법

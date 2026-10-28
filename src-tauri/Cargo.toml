@@ -8,19 +8,20 @@ edition = "2021"
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "2.7.4", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-reqwest = { version = "0.12", features = ["json", "stream"] }
-tokio = { version = "1", features = ["full"] }
-futures-util = "0.3"
-eventsource-stream = "0.2"
-regex = "1"
-uuid = { version = "1", features = ["v4"] }
+tauri = { version = "2.12.5", features = [] }
+tauri-plugin-opener = "2.7.2"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+# Preserve the native TLS backend used by reqwest 0.12.
+reqwest = { version = "0.13.5", default-features = false, features = ["charset", "http2", "json", "native-tls", "stream", "system-proxy"] }
+tokio = { version = "1.54.1", features = ["full"] }
+futures-util = "0.3.34"
+eventsource-stream = "0.2.3"
+regex = "1.13.1"
+uuid = { version = "1.29.0", features = ["v4"] }
 
 [profile.release]
 opt-level = "z"      # 크기 최적화 (s 또는 z)
