@@ -8,8 +8,18 @@ const DEFAULT_OLLAMA_CLOUD_BASE = 'https://ollama.com/v1';
 export const DEFAULT_OPENCODE_GO_BASE = 'https://opencode.ai/zen/go/v1';
 export const DEFAULT_ZEN_BASE = 'https://opencode.ai/zen/v1';
 export const DEFAULT_CEREBRAS_BASE = 'https://api.cerebras.ai/v1';
+const DEFAULT_OPENROUTER_BASE = 'https://openrouter.ai/api/v1';
+const DEFAULT_OPENROUTER_MODEL = 'openrouter/free';
 export const DEFAULT_UNSLOTH_BASE = 'http://localhost:8888/v1';
 export const DEFAULT_UNSLOTH_MODEL = 'default';
+
+export const API_KEY_PROVIDERS: ReadonlySet<ApiProvider> = new Set([
+    'Google', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'OpenRouter', 'Unsloth Desktop',
+]);
+
+export const MODEL_LIST_PROVIDERS: ReadonlySet<ApiProvider> = new Set([
+    'LM Studio', 'Ollama', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'OpenRouter', 'Unsloth Desktop',
+]);
 
 export const GOOGLE_MODELS = [
     DEFAULT_GOOGLE_MODEL,
@@ -69,7 +79,7 @@ export const CEREBRAS_MODELS = [
 ];
 
 function asApiProvider(value: string | null | undefined): ApiProvider | null {
-    const providers: ApiProvider[] = ['LM Studio', 'Google', 'Ollama', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'Unsloth Desktop'];
+    const providers: ApiProvider[] = ['LM Studio', 'Google', 'Ollama', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'OpenRouter', 'Unsloth Desktop'];
     return providers.find(p => p === value) || null;
 }
 
@@ -91,6 +101,8 @@ export function readSavedAppSettings(): SavedAppSettings {
         zenModel: localStorage.getItem('api-model-zen'),
         cerebrasBase: localStorage.getItem('api-base-cerebras'),
         cerebrasModel: localStorage.getItem('api-model-cerebras'),
+        openRouterBase: localStorage.getItem('api-base-openrouter'),
+        openRouterModel: localStorage.getItem('api-model-openrouter'),
         unslothBase: localStorage.getItem('api-base-unsloth'),
         unslothModel: localStorage.getItem('api-model-unsloth'),
         thinkingLevel: asThinkingLevel(localStorage.getItem('api-thinking-level')),
@@ -123,6 +135,9 @@ export function saveApiSettings(settings: ApiSettingsSnapshot) {
     } else if (settings.provider === 'Cerebras') {
         localStorage.setItem('api-base-cerebras', settings.apiBase);
         localStorage.setItem('api-model-cerebras', settings.modelName);
+    } else if (settings.provider === 'OpenRouter') {
+        localStorage.setItem('api-base-openrouter', settings.apiBase);
+        localStorage.setItem('api-model-openrouter', settings.modelName);
     } else if (settings.provider === 'Unsloth Desktop') {
         localStorage.setItem('api-base-unsloth', settings.apiBase);
         localStorage.setItem('api-model-unsloth', settings.modelName);
@@ -148,6 +163,9 @@ export function getProviderBase(provider: ApiProvider, saved: SavedAppSettings):
     if (provider === 'Cerebras') {
         return saved.cerebrasBase || DEFAULT_CEREBRAS_BASE;
     }
+    if (provider === 'OpenRouter') {
+        return saved.openRouterBase || DEFAULT_OPENROUTER_BASE;
+    }
     if (provider === 'Unsloth Desktop') {
         return saved.unslothBase || DEFAULT_UNSLOTH_BASE;
     }
@@ -172,6 +190,9 @@ export function getProviderModel(provider: ApiProvider, saved: SavedAppSettings)
     }
     if (provider === 'Cerebras') {
         return saved.cerebrasModel || '';
+    }
+    if (provider === 'OpenRouter') {
+        return saved.openRouterModel || DEFAULT_OPENROUTER_MODEL;
     }
     if (provider === 'Unsloth Desktop') {
         return saved.unslothModel || DEFAULT_UNSLOTH_MODEL;

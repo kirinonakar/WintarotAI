@@ -2,7 +2,6 @@ import {
     initTheme,
     restoreUiSettings,
 } from '../modules/ui_preferences.js';
-import { loadApiKey } from './credentialService.js';
 import {
     CEREBRAS_MODELS,
     DEFAULT_CEREBRAS_BASE,
@@ -11,6 +10,7 @@ import {
     DEFAULT_UNSLOTH_MODEL,
     DEFAULT_ZEN_BASE,
     DEFAULT_UNSLOTH_BASE,
+    MODEL_LIST_PROVIDERS,
     OPENCODE_GO_MODELS,
     ZEN_MODELS,
     readSavedAppSettings,
@@ -46,31 +46,18 @@ export async function initializeNovelgenRuntime({
         runtimeViewStateStore.setApiSettings({ thinkingLevel: savedSettings.thinkingLevel });
     }
 
-    try {
-        console.log('[Frontend] Requesting API key load for provider:', savedProvider);
-        let key = '';
-        const apiKeyProviders = ['Google', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'Unsloth Desktop'];
-        if (apiKeyProviders.includes(savedProvider)) {
-            key = await loadApiKey(savedProvider);
-        }
-        if (key) {
-            console.log('[Frontend] API Key loaded from disk.');
-            runtimeViewStateStore.setApiSettings({ apiKey: key });
-        } else {
-            console.log('[Frontend] No API Key found on disk (or empty).');
-        }
-    } catch (e) {
-        console.error('[Frontend] API Key load failed:', e);
-    }
+    restoreUiSettings();
+    void reloadNovelList();
 
     await setProviderUI(true, { persistSettings: false });
+    if (runtimeViewStateStore.getSnapshot().apiSettings.provider !== savedProvider) return;
 
-    if (savedBase) runtimeViewStateStore.setApiSettings({ apiBase: savedBase });
+    if (savedBase && savedProvider !== 'OpenRouter') runtimeViewStateStore.setApiSettings({ apiBase: savedBase });
 
-    const fetchableProviders = ['LM Studio', 'Ollama', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'Unsloth Desktop'];
-    if (fetchableProviders.includes(savedProvider)) {
+    if (MODEL_LIST_PROVIDERS.has(savedProvider)) {
         await refreshModels();
     }
+    if (runtimeViewStateStore.getSnapshot().apiSettings.provider !== savedProvider || savedProvider === 'OpenRouter') return;
 
     if (savedModel) {
         const { modelOptions } = runtimeViewStateStore.getSnapshot().apiSettings;
@@ -112,8 +99,4 @@ export async function initializeNovelgenRuntime({
             apiBase: savedSettings.unslothBase || DEFAULT_UNSLOTH_BASE,
         });
     }
-
-    restoreUiSettings();
-
-    void reloadNovelList();
 }

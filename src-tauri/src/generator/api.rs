@@ -110,16 +110,10 @@ pub async fn fetch_models_impl(
         format!("{}/models", api_base)
     };
 
-    let fallback_models = if api_base.contains("googleapis.com") {
-        GOOGLE_MODELS.iter().map(|&s| s.to_string()).collect()
-    } else if api_base.contains("opencode.ai/zen/go") {
-        OPENCODE_GO_MODELS.iter().map(|&s| s.to_string()).collect()
-    } else if api_base.contains("opencode.ai/zen") {
-        ZEN_MODELS.iter().map(|&s| s.to_string()).collect()
-    } else if api_base.contains("cerebras.ai") {
-        CEREBRAS_MODELS.iter().map(|&s| s.to_string()).collect()
+    let url = if provider == "OpenRouter" {
+        format!("{url}?input_modalities=text&output_modalities=text")
     } else {
-        LM_STUDIO_MODELS.iter().map(|&s| s.to_string()).collect()
+        url
     };
 
     let mut request = add_opencode_headers(client.get(&url), provider, opencode_session_id);
@@ -127,22 +121,39 @@ pub async fn fetch_models_impl(
         request = request.bearer_auth(api_key.trim());
     }
 
-    match request.send().await {
-        Ok(res) => {
-            if res.status().is_success() {
-                if let Ok(model_list) = res.json::<ModelList>().await {
-                    let mut models: Vec<String> =
-                        model_list.data.into_iter().map(|model| model.id).collect();
-                    models.sort();
-                    if !models.is_empty() {
-                        return Ok(models);
-                    }
-                }
-            }
-            Ok(fallback_models)
-        }
-        Err(_) => Ok(fallback_models),
+    let result = async {
+        let response = request.send().await?.error_for_status()?;
+        let model_list = response.json::<ModelList>().await?;
+        let mut models: Vec<String> = model_list.data.into_iter().map(|model| model.id).collect();
+        models.sort();
+        Ok::<_, reqwest::Error>(models)
     }
+    .await;
+
+    match result {
+        Ok(models) if !models.is_empty() => return Ok(models),
+        Ok(_) if provider == "OpenRouter" => {
+            return Err("OpenRouter returned an empty model list.".to_string());
+        }
+        Err(error) if provider == "OpenRouter" => return Err(error.to_string()),
+        _ => {}
+    }
+
+    let fallback_models = if api_base.contains("googleapis.com") {
+        GOOGLE_MODELS
+    } else if api_base.contains("opencode.ai/zen/go") {
+        OPENCODE_GO_MODELS
+    } else if api_base.contains("opencode.ai/zen") {
+        ZEN_MODELS
+    } else if api_base.contains("cerebras.ai") {
+        CEREBRAS_MODELS
+    } else {
+        LM_STUDIO_MODELS
+    };
+    Ok(fallback_models
+        .iter()
+        .map(|&model| model.to_string())
+        .collect())
 }
 
 #[cfg(test)]

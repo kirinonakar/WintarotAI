@@ -38,7 +38,7 @@ WintarotAI를 사용하면 인생, 커리어, 연애 등 다양한 질문에 대
 
 - **강력한 API 프로바이더 연동**
   - 개인정보 보호와 오프라인 실행을 위해 로컬 **LM Studio**, **Ollama**, **Unsloth Desktop**을 연동할 수 있습니다.
-  - 고성능 연동을 위해 **Google Gemini API**, **Ollama Cloud**, **OpenCode Go**, **OpenCode Zen**, **Cerebras** 등 다양한 API를 독립된 키 저장 방식으로 지원합니다.
+  - 고성능 연동을 위해 **Google Gemini API**, **Ollama Cloud**, **OpenCode Go**, **OpenCode Zen**, **Cerebras**, **OpenRouter** 등 다양한 API를 독립된 키 저장 방식으로 지원합니다.
 
 ---
 

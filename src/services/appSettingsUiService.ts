@@ -7,11 +7,13 @@ import {
     runtimeViewStateStore,
 } from './runtimeViewStateStore.js';
 import {
+    API_KEY_PROVIDERS,
     DEFAULT_GOOGLE_MODEL,
     DEFAULT_LM_STUDIO_MODEL,
     DEFAULT_UNSLOTH_MODEL,
     CEREBRAS_MODELS,
     GOOGLE_MODELS,
+    MODEL_LIST_PROVIDERS,
     OPENCODE_GO_MODELS,
     ZEN_FREE_MODELS,
     ZEN_MODELS,
@@ -26,7 +28,7 @@ interface AppSettingsControllerOptions {
 }
 
 export interface AppSettingsController {
-    persistGoogleApiKey: () => Promise<void>;
+    persistApiKey: () => Promise<void>;
     refreshModels: () => Promise<void>;
     saveSettings: () => Promise<void>;
     setProviderUI: (skipModelFetch?: boolean, options?: { persistSettings?: boolean }) => Promise<void>;
@@ -38,12 +40,28 @@ export interface AppSettingsController {
 }
 
 export function createAppSettingsController({ getProvider }: AppSettingsControllerOptions): AppSettingsController {
+    let providerRevision = 0;
+    let modelRefreshRevision = 0;
+
     function getApiSettings() {
         return runtimeViewStateStore.getSnapshot().apiSettings;
     }
 
     function updateProvider(provider: ApiProvider) {
-        runtimeViewStateStore.setApiSettings({ provider });
+        providerRevision++;
+        modelRefreshRevision++;
+        const savedSettings = readSavedAppSettings();
+        const modelName = getProviderModel(provider, savedSettings);
+        runtimeViewStateStore.setApiSettings({
+            provider,
+            apiBase: getProviderBase(provider, savedSettings),
+            apiKey: '',
+            showApiKey: API_KEY_PROVIDERS.has(provider),
+            modelName,
+            modelOptions: modelName ? [modelName] : [],
+            apiStatus: '',
+            isRefreshingModels: false,
+        });
     }
 
     function updateApiBase(apiBase: string) {
@@ -74,12 +92,14 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
         runtimeViewStateStore.setApiSettings({ thinkingLevel });
     }
 
-    async function persistGoogleApiKey() {
+    async function persistApiKey() {
         try {
             const provider = getProvider();
-            const apiKeyProviders: ApiProvider[] = ['Google', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'Unsloth Desktop'];
-            if (!apiKeyProviders.includes(provider)) return;
-            const savedKey = await saveApiKey(provider, getApiSettings().apiKey);
+            if (!API_KEY_PROVIDERS.has(provider)) return;
+            const { apiKey } = getApiSettings();
+            const revision = providerRevision;
+            const savedKey = await saveApiKey(provider, apiKey);
+            if (revision !== providerRevision || getApiSettings().apiKey !== apiKey) return;
             runtimeViewStateStore.setApiSettings({ apiKey: savedKey });
 
             if (savedKey) {
@@ -94,6 +114,8 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
     }
 
     async function refreshModels() {
+        const revision = ++modelRefreshRevision;
+        const { apiBase, apiKey, provider } = getApiSettings();
         try {
             console.log('[Frontend] Refreshing models...');
             runtimeViewStateStore.setApiSettings({
@@ -101,8 +123,9 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
                 isRefreshingModels: true,
             });
 
-            const { apiBase, apiKey, modelName: currentModel, provider } = getApiSettings();
             const models = await fetchModelNames(apiBase, apiKey, provider);
+            if (revision !== modelRefreshRevision) return;
+            const { modelName: currentModel } = getApiSettings();
             const isKeylessZen = provider === 'Zen' && !apiKey.trim();
             let availableModels = models;
             if (isKeylessZen) {
@@ -112,7 +135,10 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
                 }
             }
 
-            if (availableModels && availableModels.length > 0) {
+            if (availableModels.length > 0) {
+                if (provider === 'OpenRouter' && currentModel && !availableModels.includes(currentModel)) {
+                    availableModels = [currentModel, ...availableModels];
+                }
                 runtimeViewStateStore.setApiSettings({
                     modelOptions: availableModels,
                     modelName: availableModels.includes(currentModel) ? currentModel : availableModels[0],
@@ -121,11 +147,18 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
             }
         } catch (e) {
             console.warn('[Frontend] Model fetch failed', e);
+            if (revision === modelRefreshRevision && provider === 'OpenRouter') {
+                runtimeViewStateStore.setApiSettings({ apiStatus: '⚠️ Model refresh failed' });
+            }
         } finally {
-            runtimeViewStateStore.setApiSettings({ isRefreshingModels: false });
-            setTimeout(() => {
-                runtimeViewStateStore.setApiSettings({ apiStatus: '' });
-            }, 3000);
+            if (revision === modelRefreshRevision) {
+                runtimeViewStateStore.setApiSettings({ isRefreshingModels: false });
+                setTimeout(() => {
+                    if (revision === modelRefreshRevision) {
+                        runtimeViewStateStore.setApiSettings({ apiStatus: '' });
+                    }
+                }, 3000);
+            }
         }
     }
 
@@ -143,13 +176,20 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
     async function setProviderUI(skipModelFetch = false, { persistSettings = true } = {}) {
         try {
             const provider = getProvider();
+            const revision = providerRevision;
             console.log('[Frontend] Setting Provider UI for:', provider);
             const savedSettings = readSavedAppSettings();
 
             let loadedKey = '';
-            const apiKeyProviders: ApiProvider[] = ['Google', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'Unsloth Desktop'];
-            if (apiKeyProviders.includes(provider)) {
-                loadedKey = await loadApiKey(provider);
+            if (API_KEY_PROVIDERS.has(provider)) {
+                const { apiKey } = getApiSettings();
+                try {
+                    loadedKey = await loadApiKey(provider);
+                } catch (e) {
+                    console.error('[Frontend] API Key load failed:', e);
+                }
+                if (revision !== providerRevision) return;
+                if (getApiSettings().apiKey !== apiKey) loadedKey = getApiSettings().apiKey;
             }
 
             if (provider === 'Google') {
@@ -161,9 +201,8 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
                     modelOptions: GOOGLE_MODELS,
                     modelName: getProviderModel(provider, savedSettings) || DEFAULT_GOOGLE_MODEL,
                 });
-            } else if (provider === 'Ollama Cloud') {
-                const savedOllamaCloudModel = getProviderModel(provider, savedSettings);
-                const modelName = savedOllamaCloudModel || '';
+            } else if (provider === 'Ollama Cloud' || provider === 'OpenRouter') {
+                const modelName = getProviderModel(provider, savedSettings);
                 runtimeViewStateStore.setApiSettings({
                     provider,
                     apiBase: getProviderBase(provider, savedSettings),
@@ -249,11 +288,10 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
                 });
             }
 
-            const fetchableProviders: ApiProvider[] = ['LM Studio', 'Ollama', 'Ollama Cloud', 'OpenCode Go', 'Zen', 'Cerebras', 'Unsloth Desktop'];
-            if (!skipModelFetch && fetchableProviders.includes(provider)) {
+            if (!skipModelFetch && MODEL_LIST_PROVIDERS.has(provider)) {
                 await refreshModels();
             }
-            if (persistSettings) {
+            if (persistSettings && revision === providerRevision) {
                 await saveSettings();
             }
         } catch (e) {
@@ -262,7 +300,7 @@ export function createAppSettingsController({ getProvider }: AppSettingsControll
     }
 
     return {
-        persistGoogleApiKey,
+        persistApiKey,
         refreshModels,
         saveSettings,
         setProviderUI,

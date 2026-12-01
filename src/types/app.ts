@@ -1,4 +1,4 @@
-export type ApiProvider = 'LM Studio' | 'Google' | 'Ollama' | 'Ollama Cloud' | 'OpenCode Go' | 'Zen' | 'Cerebras' | 'Unsloth Desktop';
+export type ApiProvider = 'LM Studio' | 'Google' | 'Ollama' | 'Ollama Cloud' | 'OpenCode Go' | 'Zen' | 'Cerebras' | 'OpenRouter' | 'Unsloth Desktop';
 export type ThinkingLevel = 'default' | 'disable' | 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 export type Language = 'Korean' | 'Japanese' | 'English';
 export type ThemeMode = 'light' | 'dark';
@@ -60,6 +60,8 @@ export interface SavedAppSettings {
     zenModel: string | null;
     cerebrasBase: string | null;
     cerebrasModel: string | null;
+    openRouterBase: string | null;
+    openRouterModel: string | null;
     unslothBase: string | null;
     unslothModel: string | null;
     thinkingLevel: ThinkingLevel;

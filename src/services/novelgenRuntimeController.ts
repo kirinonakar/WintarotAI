@@ -34,7 +34,8 @@ export function createNovelgenRuntimeController(): NovelgenRuntimeController {
         },
         onApiKeyChange: (apiKey) => {
             appSettings.updateApiKey(apiKey);
-            void appSettings.persistGoogleApiKey().then(() => appSettings.saveSettings());
+            void appSettings.persistApiKey();
+            void appSettings.saveSettings();
         },
         onModelChange: (modelName) => {
             appSettings.updateModelName(modelName);

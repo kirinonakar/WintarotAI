@@ -19,6 +19,20 @@ fn stream_finish_reason(json: &Value) -> Option<String> {
         .map(|s| s.to_string())
 }
 
+fn openrouter_stream_error(json: &Value) -> Option<String> {
+    let error = &json["error"];
+    if !error.is_object() && json["choices"][0]["finish_reason"].as_str() != Some("error") {
+        return None;
+    }
+    let message = error["message"]
+        .as_str()
+        .unwrap_or("The provider ended the stream with an error.");
+    match error["code"].as_i64() {
+        Some(code) => Some(format!("OpenRouter API Error ({code}): {message}")),
+        None => Some(format!("OpenRouter API Error: {message}")),
+    }
+}
+
 fn non_empty_delta_string<'a>(delta: &'a Value, field: &str) -> Option<&'a str> {
     delta
         .get(field)
@@ -101,13 +115,16 @@ pub async fn generate_plot_stream(
     body_map.insert("temperature".to_string(), json!(temp));
     body_map.insert("top_p".to_string(), json!(top_p));
 
-    let mut final_max_tokens = max_tokens;
-    if !api_base.contains("googleapis.com") {
-        final_max_tokens = final_max_tokens.max(16384);
+    if provider == "OpenRouter" {
+        body_map.insert("max_completion_tokens".to_string(), json!(max_tokens));
     } else {
-        final_max_tokens = final_max_tokens.min(8192);
+        let final_max_tokens = if api_base.contains("googleapis.com") {
+            max_tokens.min(8192)
+        } else {
+            max_tokens.max(16384)
+        };
+        body_map.insert("max_tokens".to_string(), json!(final_max_tokens));
     }
-    body_map.insert("max_tokens".to_string(), json!(final_max_tokens));
     body_map.insert("stream".to_string(), json!(true));
 
     if !api_base.contains("googleapis.com")
@@ -165,6 +182,17 @@ pub async fn generate_plot_stream(
                 }
 
                 if let Ok(json) = serde_json::from_str::<Value>(&data) {
+                    if provider == "OpenRouter" {
+                        if let Some(error) = openrouter_stream_error(&json) {
+                            let _ = on_event.send(StreamEvent::full(
+                                clean_thought_tags(&full_text),
+                                true,
+                                Some(error),
+                                None,
+                            ));
+                            return Ok(());
+                        }
+                    }
                     if let Some(reason) = stream_finish_reason(&json) {
                         terminal_finish_reason = Some(reason);
                     }
@@ -302,7 +330,18 @@ fn insert_thinking_params(
     provider: &str,
     thinking_level: &str,
 ) {
-    match thinking_level.trim().to_ascii_lowercase().as_str() {
+    let thinking_level = thinking_level.trim().to_ascii_lowercase();
+    if provider == "OpenRouter" {
+        let effort = match thinking_level.as_str() {
+            "disable" | "disabled" => "none",
+            level @ ("low" | "medium" | "high" | "xhigh" | "max") => level,
+            _ => return,
+        };
+        body_map.insert("reasoning".to_string(), json!({ "effort": effort }));
+        return;
+    }
+
+    match thinking_level.as_str() {
         "" | "default" => {}
         "disable" | "disabled" => {
             if provider == "Unsloth Desktop" {
@@ -326,9 +365,48 @@ fn insert_thinking_params(
 #[cfg(test)]
 mod tests {
     use super::{
-        close_structured_thinking_before_content, delta_reasoning, non_empty_delta_string,
+        close_structured_thinking_before_content, delta_reasoning, insert_thinking_params,
+        non_empty_delta_string, openrouter_stream_error,
     };
-    use serde_json::json;
+    use serde_json::{json, Map};
+
+    #[test]
+    fn maps_openrouter_thinking_levels_to_reasoning_effort() {
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "OpenRouter", "default");
+        assert!(request.is_empty());
+
+        for (level, effort) in [
+            ("disable", "none"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "xhigh"),
+            ("max", "max"),
+        ] {
+            let mut request = Map::new();
+            insert_thinking_params(&mut request, "OpenRouter", level);
+            assert_eq!(json!(request), json!({ "reasoning": { "effort": effort } }));
+        }
+    }
+
+    #[test]
+    fn detects_openrouter_errors_after_streaming_starts() {
+        let chunk = json!({
+            "error": { "code": 429, "message": "Rate limited" },
+            "choices": [{ "delta": { "content": "" }, "finish_reason": "error" }]
+        });
+        assert_eq!(
+            openrouter_stream_error(&chunk).as_deref(),
+            Some("OpenRouter API Error (429): Rate limited")
+        );
+
+        let chunk = json!({ "choices": [{ "finish_reason": "error" }] });
+        assert!(openrouter_stream_error(&chunk).is_some());
+
+        let chunk = json!({ "choices": [{ "finish_reason": "stop" }] });
+        assert_eq!(openrouter_stream_error(&chunk), None);
+    }
 
     #[test]
     fn supports_open_code_go_reasoning_alias() {

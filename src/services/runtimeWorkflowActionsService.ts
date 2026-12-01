@@ -19,6 +19,7 @@ import type {
     NovelgenRuntimeActions,
 } from '../types/app.js';
 import { toggleTheme } from '../modules/ui_preferences.js';
+import { API_KEY_PROVIDERS } from './settingsService.js';
 
 interface RuntimeWorkflowActionOptions {
     getProvider: () => ApiProvider;
@@ -67,8 +68,7 @@ export function createRuntimeWorkflowActions(options: RuntimeWorkflowActionOptio
         const provider = options.getProvider();
         const { apiKey } = runtimeViewStateStore.getSnapshot().apiSettings;
         // OpenCode Zen allows keyless (anonymous/trial) requests, so no key required.
-        const apiKeyProviders: ApiProvider[] = ['Google', 'Ollama Cloud', 'OpenCode Go', 'Cerebras', 'Unsloth Desktop'];
-        if (!apiKeyProviders.includes(provider) || apiKey.trim()) return false;
+        if (provider === 'Zen' || !API_KEY_PROVIDERS.has(provider) || apiKey.trim()) return false;
         showToast(`Please enter a ${provider} API Key in the sidebar.`, 'warning');
         return true;
     }
