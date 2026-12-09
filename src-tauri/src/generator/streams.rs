@@ -407,10 +407,15 @@ fn insert_thinking_params(
         }
         "Google" => insert_google_thinking_params(body_map, &model, level),
         "Ollama" | "Ollama Cloud" => {
-            // Ollama's OpenAI-compatible API controls reasoning through
-            // reasoning_effort, including "none" to disable it. Model
-            // metadata (/api/show) is the source of per-model levels.
-            body_map.insert("reasoning_effort".to_string(), json!(level));
+            if level == "none" {
+                // Ollama disables thinking with the native `think` switch;
+                // `reasoning_effort: "none"` is not the disable mechanism.
+                body_map.insert("think".to_string(), json!(false));
+            } else {
+                // Model metadata (/api/show) is the source of per-model
+                // effort levels.
+                body_map.insert("reasoning_effort".to_string(), json!(level));
+            }
         }
         "Cerebras" => {
             // Cerebras exposes reasoning_effort only; "thinking" is not part
@@ -471,10 +476,16 @@ fn insert_opencode_thinking_params(
     level: &str,
 ) {
     if is_deepseek_v4(model) {
-        // DeepSeek V4 exposes none/low/high/max; medium and xhigh would be
-        // rejected by the native API.
+        if level == "none" {
+            // DeepSeek Chat Completions disables thinking with
+            // thinking.type; reasoning_effort must be omitted.
+            insert_thinking_flag(body_map, false);
+            return;
+        }
+        // Medium and xhigh are not native DeepSeek levels; map them onto
+        // low/high/max while thinking stays enabled.
         let effort = resolve_supported_level(level, &["low", "high", "max"], true);
-        insert_thinking_flag(body_map, effort != "none");
+        insert_thinking_flag(body_map, true);
         body_map.insert("reasoning_effort".to_string(), json!(effort));
         return;
     }
@@ -551,6 +562,12 @@ fn log_thinking_params(
         .get("reasoning_effort")
         .and_then(Value::as_str)
         .map(|effort| format!("reasoning_effort={effort}"))
+        .or_else(|| {
+            body_map
+                .get("think")
+                .and_then(Value::as_bool)
+                .map(|think| format!("think={think}"))
+        })
         .or_else(|| {
             body_map
                 .get("enable_thinking")
@@ -788,10 +805,12 @@ mod tests {
     }
 
     #[test]
-    fn ollama_disables_thinking_with_reasoning_effort() {
-        let mut request = Map::new();
-        insert_thinking_params(&mut request, "Ollama", "gpt-oss:120b", "none");
-        assert_eq!(json!(request), json!({ "reasoning_effort": "none" }));
+    fn ollama_disables_thinking_with_think_flag() {
+        for provider in ["Ollama", "Ollama Cloud"] {
+            let mut request = Map::new();
+            insert_thinking_params(&mut request, provider, "gpt-oss:120b", "none");
+            assert_eq!(json!(request), json!({ "think": false }));
+        }
 
         let mut request = Map::new();
         insert_thinking_params(&mut request, "Ollama Cloud", "deepseek-v4", "minimal");
@@ -861,8 +880,16 @@ mod tests {
 
     #[test]
     fn opencode_deepseek_uses_native_reasoning_levels() {
+        for level in ["none", "disable", "disabled"] {
+            let mut request = Map::new();
+            insert_thinking_params(&mut request, "OpenCode Go", "deepseek-v4-pro", level);
+            assert_eq!(
+                json!(request),
+                json!({ "thinking": { "type": "disabled" } })
+            );
+        }
+
         for (level, effort) in [
-            ("none", "none"),
             ("minimal", "low"),
             ("medium", "high"),
             ("xhigh", "max"),
@@ -870,15 +897,10 @@ mod tests {
         ] {
             let mut request = Map::new();
             insert_thinking_params(&mut request, "OpenCode Go", "deepseek-v4-pro", level);
-            let thinking_type = if level == "none" {
-                "disabled"
-            } else {
-                "enabled"
-            };
             assert_eq!(
                 json!(request),
                 json!({
-                    "thinking": { "type": thinking_type },
+                    "thinking": { "type": "enabled" },
                     "reasoning_effort": effort
                 })
             );
