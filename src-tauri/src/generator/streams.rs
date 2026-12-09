@@ -325,6 +325,56 @@ pub async fn generate_plot_stream(
     Ok(())
 }
 
+/// Thinking levels ordered from the least to the most reasoning effort.
+const THINKING_LEVEL_ORDER: [&str; 7] =
+    ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+fn thinking_level_rank(level: &str) -> Option<usize> {
+    THINKING_LEVEL_ORDER
+        .iter()
+        .position(|candidate| *candidate == level)
+}
+
+/// Returns the supported level closest to `level`.
+///
+/// `supported` must be ordered from the lowest to the highest level. When two
+/// supported levels are equally close, the higher one wins so that a requested
+/// increase is never silently downgraded. If `level` is not a known level it
+/// is returned unchanged.
+fn closest_supported_level(level: &str, supported: &[&str]) -> String {
+    let Some(requested_rank) = thinking_level_rank(level) else {
+        return level.to_string();
+    };
+
+    supported
+        .iter()
+        .filter_map(|candidate| {
+            thinking_level_rank(candidate).map(|rank| {
+                (
+                    rank.abs_diff(requested_rank),
+                    // Prefer the higher level when two are equally close so
+                    // that a requested increase is never silently downgraded.
+                    std::cmp::Reverse(rank),
+                    *candidate,
+                )
+            })
+        })
+        .min()
+        .map(|(_, _, candidate)| candidate.to_string())
+        .unwrap_or_else(|| level.to_string())
+}
+
+fn resolve_supported_level(level: &str, supported: &[&str], supports_none: bool) -> String {
+    if level == "none" {
+        if supports_none {
+            return "none".to_string();
+        }
+        // The provider cannot disable thinking; use its lowest level instead.
+        return supported.first().copied().unwrap_or("none").to_string();
+    }
+    closest_supported_level(level, supported)
+}
+
 fn insert_thinking_params(
     body_map: &mut serde_json::Map<String, Value>,
     provider: &str,
@@ -341,59 +391,143 @@ fn insert_thinking_params(
         // Never forward an unknown level; providers reject unsupported values.
         _ => return,
     };
+    let model = model_name.trim().to_ascii_lowercase();
 
-    if provider == "OpenRouter" {
-        let reasoning = if level == "none" {
-            json!({ "enabled": false })
-        } else {
-            json!({ "effort": level })
-        };
-        body_map.insert("reasoning".to_string(), reasoning);
-        return;
+    match provider {
+        "OpenRouter" => {
+            // OpenRouter normalises efforts per model and reports the
+            // supported ones through /api/v1/models.
+            let reasoning = if level == "none" {
+                json!({ "enabled": false })
+            } else {
+                json!({ "effort": level })
+            };
+            body_map.insert("reasoning".to_string(), reasoning);
+        }
+        "Google" => insert_google_thinking_params(body_map, &model, level),
+        "Ollama" | "Ollama Cloud" => {
+            // Ollama's OpenAI-compatible API controls reasoning through
+            // reasoning_effort, including "none" to disable it. Model
+            // metadata (/api/show) is the source of per-model levels.
+            body_map.insert("reasoning_effort".to_string(), json!(level));
+        }
+        "Cerebras" => {
+            // Cerebras exposes reasoning_effort only; "thinking" is not part
+            // of its OpenAI-compatible schema.
+            let effort = match cerebras_thinking_levels(&model) {
+                Some((supported, supports_none)) => {
+                    resolve_supported_level(level, supported, supports_none)
+                }
+                // Unknown/new models: forward the requested level unchanged
+                // instead of applying stale hard-coded limits.
+                None => level.to_string(),
+            };
+            body_map.insert("reasoning_effort".to_string(), json!(effort));
+        }
+        "Unsloth Desktop" => insert_unsloth_thinking_params(body_map, &model, level),
+        "OpenCode Go" | "Zen" if model.contains("deepseek") => {
+            // DeepSeek exposes none/low/high/max; medium and xhigh would be
+            // rejected by the native API.
+            let effort = resolve_supported_level(level, &["low", "high", "max"], true);
+            insert_thinking_flag(body_map, level != "none");
+            body_map.insert("reasoning_effort".to_string(), json!(effort));
+        }
+        _ => {
+            // LM Studio and the remaining OpenCode models keep the existing
+            // DeepSeek-style flag. Their per-model support still has to be
+            // verified against the provider's model metadata.
+            insert_thinking_flag(body_map, level != "none");
+            if level != "none" {
+                body_map.insert("reasoning_effort".to_string(), json!(level));
+            }
+        }
     }
+}
 
-    if provider == "Google" {
-        insert_google_thinking_params(body_map, model_name, level);
-        return;
-    }
+fn insert_thinking_flag(body_map: &mut serde_json::Map<String, Value>, enabled: bool) {
+    let flag = if enabled { "enabled" } else { "disabled" };
+    body_map.insert("thinking".to_string(), json!({ "type": flag }));
+}
 
-    if level == "none" {
-        if provider == "Unsloth Desktop" {
-            body_map.insert("enable_thinking".to_string(), json!(false));
-        } else {
-            body_map.insert("thinking".to_string(), json!({ "type": "disabled" }));
+fn insert_unsloth_thinking_params(
+    body_map: &mut serde_json::Map<String, Value>,
+    model: &str,
+    level: &str,
+) {
+    if model.contains("gemma") {
+        // Gemma only has thinking on/off. "minimal" is Gemma's off value, so
+        // it must not turn thinking on the way a generic effort level would.
+        let enabled = !matches!(level, "none" | "minimal");
+        body_map.insert("enable_thinking".to_string(), json!(enabled));
+        if enabled {
+            let effort = closest_supported_level(level, &["low", "medium", "high"]);
+            body_map.insert("reasoning_effort".to_string(), json!(effort));
         }
         return;
     }
 
-    if provider == "Unsloth Desktop" {
-        body_map.insert("enable_thinking".to_string(), json!(true));
-    } else {
-        body_map.insert("thinking".to_string(), json!({ "type": "enabled" }));
+    let enabled = level != "none";
+    body_map.insert("enable_thinking".to_string(), json!(enabled));
+    if enabled {
+        // Keep the requested effort; Unsloth applies it per loaded model.
+        body_map.insert("reasoning_effort".to_string(), json!(level));
     }
-    // Direct providers do not all support "minimal", so use the lowest
-    // effort level they already accept instead of sending an invalid one.
-    let effort = if level == "minimal" { "low" } else { level };
-    body_map.insert("reasoning_effort".to_string(), json!(effort));
+}
+
+fn cerebras_thinking_levels(model: &str) -> Option<(&'static [&'static str], bool)> {
+    if model.contains("gemma") {
+        // Gemma 4 on Cerebras accepts none/low/medium/high.
+        return Some((&["low", "medium", "high"], true));
+    }
+    if model.contains("gpt-oss") {
+        // GPT-OSS cannot disable thinking.
+        return Some((&["low", "medium", "high"], false));
+    }
+    None
+}
+
+fn google_gemini_levels(model: &str) -> (&'static [&'static str], bool) {
+    // Gemini 4 Neon/Hydrogen are the only models that add xhigh.
+    if model.contains("neon") || model.contains("hydrogen") {
+        return (&["low", "medium", "high", "xhigh"], false);
+    }
+    if model.contains("gemini-4") {
+        return (&["low", "medium", "high"], false);
+    }
+    // Gemini 3.0 Pro only has low/high; 3.1 Pro and the pro-latest alias
+    // support medium, so it must not be clamped to low.
+    if model.contains("3.0-pro") || model.contains("3-pro") {
+        return (&["low", "high"], false);
+    }
+    if model.contains("pro") {
+        return (&["low", "medium", "high"], false);
+    }
+    // Gemini 3.8 Flash dropped minimal.
+    if model.contains("3.8") && model.contains("flash") {
+        return (&["low", "medium", "high"], false);
+    }
+    // Gemini 2.5 Flash/Flash-Lite are the Google models that can disable
+    // thinking entirely.
+    if model.contains("2.5") && model.contains("flash") {
+        return (&["low", "medium", "high"], true);
+    }
+    // Gemini 3.5 Flash-Lite, 3.6 Flash, flash-latest aliases and unknown
+    // models keep the full range. Google's OpenAI-compatible endpoint maps
+    // "minimal" to the model's lowest supported level when needed.
+    (&["minimal", "low", "medium", "high"], false)
 }
 
 fn insert_google_thinking_params(
     body_map: &mut serde_json::Map<String, Value>,
-    model_name: &str,
+    model: &str,
     level: &str,
 ) {
-    let model = model_name.trim().to_ascii_lowercase();
-
     if model.contains("gemma") {
         // Gemma 4 only supports thinking on ("high") or off ("minimal").
         // The OpenAI-compatible endpoint accepts native ThinkingConfig through
         // extra_body; reasoning_effort is translated to a budget, which Gemma
         // rejects.
-        let thinking_level = if matches!(level, "none" | "minimal" | "low") {
-            "minimal"
-        } else {
-            "high"
-        };
+        let thinking_level = resolve_supported_level(level, &["minimal", "high"], false);
         body_map.insert(
             "extra_body".to_string(),
             json!({
@@ -407,22 +541,8 @@ fn insert_google_thinking_params(
         return;
     }
 
-    let is_pro = model.contains("pro");
-    let supports_xhigh = model.contains("neon") || model.contains("hydrogen");
-    let effort = match level {
-        // Gemini 2.5 Flash is the only Gemini family that can disable thinking.
-        // "latest" aliases may point at a newer model, so only use "none" when
-        // the model name explicitly identifies 2.5 Flash.
-        "none" if model.contains("2.5") && model.contains("flash") => "none",
-        // Gemini 3/4 Pro accepts only low/high; "minimal" is also unavailable.
-        "none" | "minimal" | "medium" if is_pro => "low",
-        // Gemini 3/4 cannot disable thinking; use the lowest available level.
-        "none" => "minimal",
-        // xhigh is supported only by Gemini 4 Neon/Hydrogen.
-        "xhigh" | "max" if supports_xhigh => "xhigh",
-        "xhigh" | "max" => "high",
-        level => level,
-    };
+    let (supported, supports_none) = google_gemini_levels(model);
+    let effort = resolve_supported_level(level, supported, supports_none);
     body_map.insert("reasoning_effort".to_string(), json!(effort));
 }
 
@@ -443,10 +563,7 @@ mod tests {
         for level in ["none", "disable", "disabled"] {
             let mut request = Map::new();
             insert_thinking_params(&mut request, "OpenRouter", "openai/gpt-5", level);
-            assert_eq!(
-                json!(request),
-                json!({ "reasoning": { "enabled": false } })
-            );
+            assert_eq!(json!(request), json!({ "reasoning": { "enabled": false } }));
         }
 
         for (level, effort) in [
@@ -464,8 +581,8 @@ mod tests {
     }
 
     #[test]
-    fn non_google_none_and_minimal_use_supported_values() {
-        for provider in ["LM Studio", "Cerebras", "OpenCode Go"] {
+    fn non_google_providers_do_not_blanket_clamp_minimal() {
+        for provider in ["LM Studio", "OpenCode Go"] {
             let mut request = Map::new();
             insert_thinking_params(&mut request, provider, "test-model", "none");
             assert_eq!(
@@ -479,20 +596,109 @@ mod tests {
                 json!(request),
                 json!({
                     "thinking": { "type": "enabled" },
-                    "reasoning_effort": "low"
+                    "reasoning_effort": "minimal"
+                })
+            );
+        }
+    }
+
+    #[test]
+    fn ollama_disables_thinking_with_reasoning_effort() {
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Ollama", "gpt-oss:120b", "none");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "none" }));
+
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Ollama Cloud", "deepseek-v4", "minimal");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "minimal" }));
+    }
+
+    #[test]
+    fn cerebras_uses_reasoning_effort_and_model_limits() {
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Cerebras", "gemma-4-31b", "none");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "none" }));
+
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Cerebras", "gpt-oss-120b", "none");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "low" }));
+
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Cerebras", "gpt-oss-120b", "xhigh");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "high" }));
+
+        // Unknown Cerebras models are forwarded as-is for future models.
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Cerebras", "zai-glm-4.7", "xhigh");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "xhigh" }));
+    }
+
+    #[test]
+    fn unsloth_gemma_treats_minimal_as_thinking_off() {
+        for level in ["none", "minimal"] {
+            let mut request = Map::new();
+            insert_thinking_params(
+                &mut request,
+                "Unsloth Desktop",
+                "unsloth/gemma-4-31b-it",
+                level,
+            );
+            assert_eq!(json!(request), json!({ "enable_thinking": false }));
+        }
+
+        let mut request = Map::new();
+        insert_thinking_params(
+            &mut request,
+            "Unsloth Desktop",
+            "unsloth/gemma-4-31b-it",
+            "low",
+        );
+        assert_eq!(
+            json!(request),
+            json!({ "enable_thinking": true, "reasoning_effort": "low" })
+        );
+
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Unsloth Desktop", "qwen3.5-27b", "minimal");
+        assert_eq!(
+            json!(request),
+            json!({ "enable_thinking": true, "reasoning_effort": "minimal" })
+        );
+    }
+
+    #[test]
+    fn opencode_deepseek_uses_native_reasoning_levels() {
+        for (level, effort) in [
+            ("none", "none"),
+            ("minimal", "low"),
+            ("medium", "high"),
+            ("xhigh", "max"),
+            ("max", "max"),
+        ] {
+            let mut request = Map::new();
+            insert_thinking_params(&mut request, "OpenCode Go", "deepseek-v4-pro", level);
+            let thinking_type = if level == "none" {
+                "disabled"
+            } else {
+                "enabled"
+            };
+            assert_eq!(
+                json!(request),
+                json!({
+                    "thinking": { "type": thinking_type },
+                    "reasoning_effort": effort
                 })
             );
         }
 
         let mut request = Map::new();
-        insert_thinking_params(&mut request, "Unsloth Desktop", "unsloth/gemma-4-31b-it", "none");
-        assert_eq!(json!(request), json!({ "enable_thinking": false }));
-
-        let mut request = Map::new();
-        insert_thinking_params(&mut request, "Unsloth Desktop", "unsloth/gemma-4-31b-it", "minimal");
+        insert_thinking_params(&mut request, "Zen", "deepseek-v4-flash", "medium");
         assert_eq!(
             json!(request),
-            json!({ "enable_thinking": true, "reasoning_effort": "low" })
+            json!({
+                "thinking": { "type": "enabled" },
+                "reasoning_effort": "high"
+            })
         );
     }
 
@@ -516,11 +722,30 @@ mod tests {
             assert_eq!(json!(request), json!({ "reasoning_effort": effort }));
         }
 
-        for level in ["none", "minimal", "medium"] {
+        // Gemini 3.1 Pro and the pro-latest alias support medium; only the
+        // levels below low are clamped.
+        for (level, effort) in [
+            ("none", "low"),
+            ("minimal", "low"),
+            ("low", "low"),
+            ("medium", "medium"),
+            ("high", "high"),
+            ("xhigh", "high"),
+            ("max", "high"),
+        ] {
             let mut request = Map::new();
-            insert_thinking_params(&mut request, "Google", "gemini-pro-latest", level);
-            assert_eq!(json!(request), json!({ "reasoning_effort": "low" }));
+            insert_thinking_params(&mut request, "Google", "gemini-3.1-pro-preview", level);
+            assert_eq!(json!(request), json!({ "reasoning_effort": effort }));
         }
+
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Google", "gemini-pro-latest", "medium");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "medium" }));
+
+        // Gemini 3.0 Pro only supports low/high.
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Google", "gemini-3.0-pro-preview", "medium");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "high" }));
 
         let mut request = Map::new();
         insert_thinking_params(&mut request, "Google", "gemini-2.5-flash", "none");
@@ -535,6 +760,15 @@ mod tests {
         let mut request = Map::new();
         insert_thinking_params(&mut request, "Google", "gemini-4-carbon", "xhigh");
         assert_eq!(json!(request), json!({ "reasoning_effort": "high" }));
+
+        // Gemini 3.6 Flash accepts minimal; 3.8 Flash dropped it.
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Google", "gemini-3.6-flash", "none");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "minimal" }));
+
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Google", "gemini-3.8-flash", "minimal");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "low" }));
     }
 
     #[test]
