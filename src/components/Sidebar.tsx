@@ -108,7 +108,8 @@ function ApiSettingsCard({
                     onChange={event => actions.onThinkingLevelChange(event.currentTarget.value as ThinkingLevel)}
                 >
                     <option value="default">default</option>
-                    <option value="disable">disable</option>
+                    <option value="none">none</option>
+                    <option value="minimal">minimal</option>
                     <option value="low">low</option>
                     <option value="medium">medium</option>
                     <option value="high">high</option>

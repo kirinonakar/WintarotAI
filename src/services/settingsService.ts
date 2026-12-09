@@ -201,7 +201,10 @@ export function getProviderModel(provider: ApiProvider, saved: SavedAppSettings)
 }
 
 function asThinkingLevel(value: string | null): SavedAppSettings['thinkingLevel'] {
-    const levels: SavedAppSettings['thinkingLevel'][] = ['default', 'disable', 'low', 'medium', 'high', 'xhigh', 'max'];
+    if (value === 'disable' || value === 'disabled') {
+        return 'none';
+    }
+    const levels: SavedAppSettings['thinkingLevel'][] = ['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
     return levels.includes(value as SavedAppSettings['thinkingLevel'])
         ? value as SavedAppSettings['thinkingLevel']
         : 'default';
