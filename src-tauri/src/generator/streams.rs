@@ -453,7 +453,7 @@ fn insert_lm_studio_thinking_params(
     // `thinking` object is not part of that schema.
     let effort = if level == "none" {
         "none"
-    } else if model.contains("gemma") && level == "minimal" {
+    } else if is_gemma_4(model) && level == "minimal" {
         // Gemma is a binary on/off model, so minimal must use the off value.
         "none"
     } else if level == "max" {
@@ -470,8 +470,8 @@ fn insert_opencode_thinking_params(
     model: &str,
     level: &str,
 ) {
-    if model.contains("deepseek") {
-        // DeepSeek exposes none/low/high/max; medium and xhigh would be
+    if is_deepseek_v4(model) {
+        // DeepSeek V4 exposes none/low/high/max; medium and xhigh would be
         // rejected by the native API.
         let effort = resolve_supported_level(level, &["low", "high", "max"], true);
         insert_thinking_flag(body_map, effort != "none");
@@ -480,15 +480,24 @@ fn insert_opencode_thinking_params(
     }
 
     if is_glm_52(model) {
-        // GLM-5.2 on OpenCode Go exposes only high/max.
-        let effort = resolve_supported_level(level, &["high", "max"], false);
-        // Z.AI applies reasoning_effort only while thinking is enabled.
-        insert_thinking_flag(body_map, true);
-        body_map.insert("reasoning_effort".to_string(), json!(effort));
+        if matches!(level, "none" | "minimal") {
+            // GLM-5.2 can disable thinking; unlike GLM-5.3, none/minimal are
+            // valid off values.
+            insert_thinking_flag(body_map, false);
+        } else {
+            // The remaining levels collapse to high/max.
+            let effort = if matches!(level, "xhigh" | "max") {
+                "max"
+            } else {
+                "high"
+            };
+            insert_thinking_flag(body_map, true);
+            body_map.insert("reasoning_effort".to_string(), json!(effort));
+        }
         return;
     }
 
-    if is_glm_51(model) || model.contains("kimi") {
+    if is_glm_51(model) || is_kimi_k2(model) {
         // GLM-5.1 and Kimi K2 models expose a thinking toggle but no graded
         // reasoning_effort.
         insert_thinking_flag(body_map, level != "none");
@@ -513,6 +522,18 @@ fn is_glm_51(model: &str) -> bool {
     ["glm-5.1", "glm-5-1", "glm-5p1"]
         .iter()
         .any(|token| model.contains(*token))
+}
+
+fn is_gemma_4(model: &str) -> bool {
+    model.contains("gemma-4-") || model.ends_with("gemma-4")
+}
+
+fn is_deepseek_v4(model: &str) -> bool {
+    model.contains("deepseek-v4-") || model.ends_with("deepseek-v4")
+}
+
+fn is_kimi_k2(model: &str) -> bool {
+    model.contains("kimi-k2.") || model.ends_with("kimi-k2")
 }
 
 fn log_thinking_params(
@@ -574,7 +595,7 @@ fn insert_unsloth_thinking_params(
     model: &str,
     level: &str,
 ) {
-    if model.contains("gemma") {
+    if is_gemma_4(model) {
         // Gemma only has thinking on/off. "minimal" is Gemma's off value, so
         // it must not turn thinking on the way a generic effort level would.
         let enabled = !matches!(level, "none" | "minimal");
@@ -595,11 +616,11 @@ fn insert_unsloth_thinking_params(
 }
 
 fn cerebras_thinking_levels(model: &str) -> Option<(&'static [&'static str], bool)> {
-    if model.contains("gemma") {
+    if is_gemma_4(model) {
         // Gemma 4 on Cerebras accepts none/low/medium/high.
         return Some((&["low", "medium", "high"], true));
     }
-    if model.contains("gpt-oss") {
+    if model.contains("gpt-oss-120b") {
         // GPT-OSS cannot disable thinking.
         return Some((&["low", "medium", "high"], false));
     }
@@ -611,7 +632,7 @@ fn cerebras_thinking_levels(model: &str) -> Option<(&'static [&'static str], boo
 }
 
 fn google_gemini_levels(model: &str) -> (&'static [&'static str], bool) {
-    // Gemini 4 Neon/Hydrogen are the only models that add xhigh.
+    // Gemini 4 Neon/Hydrogen are the confirmed models with xhigh.
     if model.contains("neon") || model.contains("hydrogen") {
         return (&["low", "medium", "high", "xhigh"], false);
     }
@@ -643,8 +664,12 @@ fn google_gemini_levels(model: &str) -> (&'static [&'static str], bool) {
         }
         return (&["minimal", "low", "medium", "high", "xhigh"], false);
     }
-    // Concrete Pro models expose low..high.
-    if model.contains("pro") {
+    // Only the confirmed 3.1/2.5 Pro generations are clamped. A future Pro
+    // model stays on the permissive fallback so a new xhigh level is not lost.
+    if model.contains("3.1") && model.contains("pro") {
+        return (&["low", "medium", "high"], false);
+    }
+    if model.contains("2.5") && model.contains("pro") {
         return (&["low", "medium", "high"], false);
     }
     // Unregistered/new models: do not apply stale limits.
@@ -656,7 +681,7 @@ fn insert_google_thinking_params(
     model: &str,
     level: &str,
 ) {
-    if model.contains("gemma") {
+    if is_gemma_4(model) {
         // Gemma 4 only supports thinking on ("high") or off ("minimal").
         // The OpenAI-compatible endpoint accepts native ThinkingConfig through
         // extra_body; reasoning_effort is translated to a budget, which Gemma
@@ -872,10 +897,19 @@ mod tests {
 
     #[test]
     fn opencode_glm_and_kimi_use_model_specific_controls() {
-        // GLM-5.2 exposes only high/max; none falls back to the lowest.
+        // GLM-5.2 can disable thinking with none/minimal.
+        for level in ["none", "minimal"] {
+            let mut request = Map::new();
+            insert_thinking_params(&mut request, "OpenCode Go", "glm-5.2", level);
+            assert_eq!(
+                json!(request),
+                json!({ "thinking": { "type": "disabled" } })
+            );
+        }
+
+        // The remaining GLM-5.2 levels collapse to high/max.
         for (level, effort) in [
-            ("none", "high"),
-            ("minimal", "high"),
+            ("low", "high"),
             ("medium", "high"),
             ("high", "high"),
             ("xhigh", "max"),
@@ -911,6 +945,28 @@ mod tests {
                 json!({ "thinking": { "type": thinking_type } })
             );
         }
+
+        // Future Kimi generations are not forced into the K2 toggle behavior.
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Zen", "kimi-k3", "medium");
+        assert_eq!(
+            json!(request),
+            json!({
+                "thinking": { "type": "enabled" },
+                "reasoning_effort": "medium"
+            })
+        );
+
+        // Future DeepSeek generations keep the generic pass-through.
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "OpenCode Go", "deepseek-v5", "medium");
+        assert_eq!(
+            json!(request),
+            json!({
+                "thinking": { "type": "enabled" },
+                "reasoning_effort": "medium"
+            })
+        );
     }
 
     #[test]
@@ -1000,6 +1056,11 @@ mod tests {
         // Unregistered/new models are not restricted by stale rules.
         let mut request = Map::new();
         insert_thinking_params(&mut request, "Google", "gemini-5-unreleased", "xhigh");
+        assert_eq!(json!(request), json!({ "reasoning_effort": "xhigh" }));
+
+        // Future Pro generations must not be clamped to the 3.1 Pro range.
+        let mut request = Map::new();
+        insert_thinking_params(&mut request, "Google", "gemini-5-pro", "xhigh");
         assert_eq!(json!(request), json!({ "reasoning_effort": "xhigh" }));
     }
 
